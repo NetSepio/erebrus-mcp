@@ -6,6 +6,7 @@ import { SessionStore } from "./session.js";
 import { registerAuthTools } from "./tools/auth.js";
 import { registerSessionHealthTools } from "./tools/session_health.js";
 import { registerOrgTools } from "./tools/org.js";
+import { registerNetworkTools } from "./tools/networks.js";
 import { registerNodeTools } from "./tools/nodes.js";
 import { registerVpnTools } from "./tools/vpn.js";
 import { registerDropTools } from "./tools/drop.js";
@@ -31,6 +32,7 @@ export function createErebrusServer(
         "Auth: auth_wallet_challenge → sign → auth_wallet_complete, or auth_email_login_start → OTP → auth_email_login_verify.",
         "Session stores the user PASETO; EREBRUS_BEARER_TOKEN is optional env fallback.",
         "Flow: auth → org_create → apikey_create → node_registration_token_create → node_install_plan → vpn/drop tools.",
+        "Networks: list_networks and list_services are read-only. request_service_share does not grant access; a human confirms the grant on the server.",
         "Agent egress: vpn_egress_start runs the tunnel here and returns a loopback proxy URL; vpn_egress_stop tears it down and deletes the client.",
         "Blocked: admin, rank, leaderboard, perks, social, deep firewall rules, billing webhooks.",
       ].join(" "),
@@ -41,6 +43,7 @@ export function createErebrusServer(
   registerSessionHealthTools(ctx);
   registerAuthTools(ctx);
   registerOrgTools(ctx);
+  registerNetworkTools(ctx);
   registerNodeTools(ctx);
   registerVpnTools(ctx);
   registerDropTools(ctx);
