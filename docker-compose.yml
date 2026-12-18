@@ -1,18 +1,26 @@
 # Local packaging smoke.
 #   stdio: docker compose run --rm erebrus-mcp
-#   HTTP:  MCP_TRANSPORT=http docker compose up  → http://127.0.0.1:3100/mcp
+#   HTTP:  export MCP_AUTH_TOKEN="$(openssl rand -hex 32)"
+#          MCP_TRANSPORT=http docker compose up
+#          → http://127.0.0.1:3100/mcp (Authorization: Bearer $MCP_AUTH_TOKEN)
+# HTTP refuses to start without an MCP_AUTH_TOKEN of at least 16 characters.
+# The process itself defaults to 127.0.0.1, which a published port cannot reach
+# from outside the container, so this service sets MCP_HOST=0.0.0.0. That is
+# the container's own network namespace only: the host mapping below stays on
+# 127.0.0.1 and must not be widened. On that bind /healthz needs the token too.
 services:
   erebrus-mcp:
     build: .
     image: ghcr.io/netsepio/erebrus-mcp:local
     ports:
-      - "3100:3100"
+      - "127.0.0.1:3100:3100"
     environment:
       EREBRUS_GATEWAY_URL: ${EREBRUS_GATEWAY_URL:-https://gateway.erebrus.io}
       EREBRUS_BEARER_TOKEN: ${EREBRUS_BEARER_TOKEN:-}
       EREBRUS_API_KEY: ${EREBRUS_API_KEY:-}
       EREBRUS_DEFAULT_ORG_ID: ${EREBRUS_DEFAULT_ORG_ID:-}
       MCP_TRANSPORT: ${MCP_TRANSPORT:-stdio}
+      MCP_HOST: ${MCP_HOST:-0.0.0.0}
       MCP_AUTH_TOKEN: ${MCP_AUTH_TOKEN:-}
     stdin_open: true
     tty: false

@@ -9,7 +9,7 @@ MCP server so **agents** can onboard onto [Erebrus](https://erebrus.io): authent
 | **stdio** (default) | Most agents/IDEs — Grok, Cursor, Claude Code spawn the process |
 | **HTTP** (local) | Allowed — agent or tooling connects to a local MCP URL (`/mcp`) |
 
-Both share the same tools and session auth (wallet/email). You do **not** need a remote hosted MCP for agents; local stdio or local HTTP is enough. Dockerfile/compose ship the binary for packaging (`stdio` by default; pass `--http` if you want a local HTTP listener).
+Both share the same tools and session auth (wallet/email). You do **not** need a remote hosted MCP for agents; local stdio or local HTTP is enough. Dockerfile/compose ship the binary for packaging (`stdio` by default; pass `--http` for a local HTTP listener). stdio does not use `MCP_AUTH_TOKEN`. HTTP refuses to start without it (at least 16 characters) and binds `127.0.0.1` unless `MCP_HOST` is set.
 
 **Not exposed:** admin, leaderboard/rank/perks/social, deep firewall rule editing, billing webhooks.
 
@@ -62,34 +62,49 @@ Agents authenticate with tools (wallet or email). No env token required for inte
 
 ## Local HTTP (optional)
 
-Agents may run the MCP as a **local HTTP** server and connect with a URL transport:
+Agents may run the MCP as a **local HTTP** server and connect with a URL transport. HTTP **requires** `MCP_AUTH_TOKEN` (at least 16 characters) and refuses to listen without it. The default bind is loopback (`127.0.0.1`). stdio does not require the token.
 
 ```bash
+# Generate a token once and keep it: clients send it as the Bearer token.
+# There is no default, and anything shorter than 16 characters is refused.
+export MCP_AUTH_TOKEN="$(openssl rand -hex 32)"
+
 # from clone
 npm run build
 node dist/index.js --http
 # or: MCP_TRANSPORT=http MCP_PORT=3100 node dist/index.js
 
-# Docker image, HTTP mode
-docker run --rm -p 3100:3100 \
+# Docker image, HTTP mode. The host port is loopback, not 0.0.0.0.
+# MCP_HOST=0.0.0.0 is the container network namespace only, so the published
+# port can reach the process. It is not the image default: without it the
+# process binds loopback inside the container and the published port reaches
+# nothing. /healthz then requires the same Bearer token, because that bind is
+# not loopback. `-e MCP_AUTH_TOKEN` passes the exported token through.
+docker run --rm -p 127.0.0.1:3100:3100 \
   -e EREBRUS_GATEWAY_URL=https://gateway.erebrus.io \
+  -e MCP_AUTH_TOKEN \
+  -e MCP_HOST=0.0.0.0 \
   ghcr.io/netsepio/erebrus-mcp:latest \
   --http
+
+# Compose, HTTP mode, from a clone. The compose file already sets
+# MCP_HOST=0.0.0.0 inside the container and publishes 127.0.0.1:3100 only.
+MCP_TRANSPORT=http docker compose up
 ```
 
 - Endpoint: `http://127.0.0.1:3100/mcp`  
-- Health: `http://127.0.0.1:3100/healthz`  
-- Optional gate: `MCP_AUTH_TOKEN` → clients send `Authorization: Bearer <token>`  
+- Health: `http://127.0.0.1:3100/healthz` (open on a loopback bind; the same Bearer token is required when `MCP_HOST` is not `127.0.0.1`, `::1`, or `localhost`, which includes both container recipes above)  
+- Required for HTTP: `MCP_AUTH_TOKEN`, at least 16 characters → clients send `Authorization: Bearer <token>`  
 
 Example Grok remote-style config against **localhost**:
 
 ```toml
 [mcp_servers.erebrus_http]
 url = "http://127.0.0.1:3100/mcp"
-# headers = { Authorization = "Bearer <MCP_AUTH_TOKEN>" }  # if set
+headers = { Authorization = "Bearer <MCP_AUTH_TOKEN>" }
 ```
 
-Session auth to the **Erebrus gateway** is still via wallet/email tools (or optional `EREBRUS_BEARER_TOKEN`). `MCP_AUTH_TOKEN` only locks the local MCP HTTP door if you set it.
+Session auth to the **Erebrus gateway** is still via wallet/email tools (or optional `EREBRUS_BEARER_TOKEN`). `MCP_AUTH_TOKEN` locks the HTTP listener. It is not used for stdio.
 
 Optional env (see [`.env.example`](./.env.example)):
 
@@ -137,6 +152,11 @@ Successful login stores a **user PASETO in the MCP session** for that process.
 
 ### VPN
 `vpn_client_list`, `vpn_client_create`, `vpn_client_get_config`, `vpn_client_delete`, `org_vpn_client_create`, `org_vpn_client_list`, `org_usage`
+
+### Private networks
+`list_networks`, `list_services`
+
+Both are read-only and need a gateway with private networks enabled. On a gateway without them, the tools return an error that says so.
 
 ### Agent egress
 `vpn_egress_start`, `vpn_egress_status`, `vpn_egress_stop`, `vpn_regions_list`
@@ -190,14 +210,15 @@ npm install
 npm run typecheck
 npm run build
 npm run dev              # stdio
-node dist/index.js --http  # local HTTP on :3100
+export MCP_AUTH_TOKEN="$(openssl rand -hex 32)"  # HTTP needs one, 16+ characters
+node dist/index.js --http  # local HTTP on 127.0.0.1:3100
 ```
 
 Requirements: Node.js ≥ 20.
 
 ## Docker image
 
-CI publishes `ghcr.io/netsepio/erebrus-mcp` (GHCR). Default entrypoint is **stdio**; pass `--http` for a local HTTP listener.
+CI publishes `ghcr.io/netsepio/erebrus-mcp` (GHCR). Default entrypoint is **stdio** and does not require `MCP_AUTH_TOKEN`. Pass `--http` for an HTTP listener; that mode requires the token (at least 16 characters) and binds loopback unless `MCP_HOST` is set, so in a container set `MCP_HOST=0.0.0.0` and publish the port on `127.0.0.1`.
 
 ```bash
 docker pull ghcr.io/netsepio/erebrus-mcp:latest
@@ -207,15 +228,20 @@ docker run --rm -i \
   -e EREBRUS_GATEWAY_URL=https://gateway.erebrus.io \
   ghcr.io/netsepio/erebrus-mcp:latest
 
-# local HTTP
-docker run --rm -p 3100:3100 \
+# local HTTP (token required, 16+ characters; host port on loopback)
+# MCP_HOST=0.0.0.0 is inside the container only, so Docker can forward to it.
+export MCP_AUTH_TOKEN="$(openssl rand -hex 32)"
+docker run --rm -p 127.0.0.1:3100:3100 \
   -e EREBRUS_GATEWAY_URL=https://gateway.erebrus.io \
+  -e MCP_AUTH_TOKEN \
+  -e MCP_HOST=0.0.0.0 \
   ghcr.io/netsepio/erebrus-mcp:latest \
   --http
 ```
 
 ## Security
 
+- HTTP requires `MCP_AUTH_TOKEN` (at least 16 characters, compared in constant time) and binds `127.0.0.1` unless `MCP_HOST` is set. Do not publish that port on `0.0.0.0`. `/healthz` requires the same token when the bind is not loopback.  
 - HTTP client path allowlist blocks admin/rank/social/firewall-rules/referrals.  
 - One-time secrets (`api_key`, `ere_reg_*`, PASETO) — store offline; avoid chat logs.  
 - Drop upload via MCP is capped at ~15MB base64 payload.  

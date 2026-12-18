@@ -1,5 +1,75 @@
 # Changelog
 
+## 0.3.0 — HTTP auth, tunnel ingress, private networks
+
+### TL;DR
+
+- **Breaking:** HTTP mode needs `MCP_AUTH_TOKEN`, at least 16 characters, and
+  exits without it. stdio is unchanged and still takes no token.
+- **Breaking:** HTTP binds `127.0.0.1` by default and the Docker image no longer
+  sets `MCP_HOST=0.0.0.0`. A container needs `MCP_HOST=0.0.0.0` with the port
+  published on `127.0.0.1`.
+- A connection that arrives over the tunnel is rejected before any other route
+  rule can accept it.
+- `list_networks` and `list_services` read private networks, on a gateway that
+  has them enabled.
+- This is also the first release to carry the agent egress work listed under
+  the next heading.
+
+### Breaking
+
+- **HTTP mode requires `MCP_AUTH_TOKEN` and exits otherwise.** It used to
+  listen with no token at all. The token is trimmed, has to be at least 16
+  characters, and the process stops with a fatal message that names
+  `openssl rand -hex 32` before it opens a socket. `/healthz` needs the same
+  token whenever the bind is not loopback.
+- **The default bind host is `127.0.0.1`, and the Docker image no longer sets
+  `MCP_HOST=0.0.0.0`.** A published port cannot reach a loopback bind inside a
+  container, so HTTP in a container needs `MCP_HOST=0.0.0.0` and the port
+  published on `127.0.0.1`, never on `0.0.0.0`. `docker-compose.yml` now sets
+  that host for its own service and keeps the `127.0.0.1:3100:3100` mapping;
+  a `docker run` has to pass `-e MCP_HOST=0.0.0.0` itself. On a loopback bind
+  the process says so in one line at start.
+
+### Added
+
+- **`list_networks`** and **`list_services`**, both read-only. They return
+  display fields only: no endpoints, keys or tokens. `list_services` reads
+  `GET /api/v2/orgs/{org}/networks/{network}/services` and passes the gateway's
+  own DNS name through instead of building one. Both need a gateway with
+  private networks enabled; a 404 from one that has them off comes back as an
+  error that says so, not as a bare "not found".
+
+### Changed
+
+- README and `docker-compose.yml` generate the token with
+  `openssl rand -hex 32` instead of showing a fixed example value, which was
+  both too short for the new minimum and the same on every install.
+  `.env.example` says how to generate one and ships no value.
+
+### Security
+
+- **Tunnel-originated connections to the agent host are rejected.** The
+  sing-box route rejects everything that arrives on the WireGuard endpoint
+  ahead of the peer bypass and the loopback direct rule, so neither can accept
+  tunnel ingress. The one exception is an explicit share, which is the only
+  rule ahead of the reject.
+- **A share names one IPv4 host.** The peer of a share is parsed as `a.b.c.d`
+  or `a.b.c.d/32`. Any other prefix length, IPv6, a short form such as `0/0`,
+  and octets with leading zeros are refused. A comparison against the literal
+  `0.0.0.0/0` is not enough: `0/0` and `0.0.0.0/00` walk past it.
+- **The HTTP token is compared in constant time**, on `/mcp` and `/healthz`:
+  both sides are hashed with SHA-256 and compared with `timingSafeEqual`.
+- **Org and network ids are checked before they go into a URL path.**
+  `encodeURIComponent` leaves `..` alone and URL parsing resolves it after the
+  path allowlist has run, so an id of `..` would reach a different route. The
+  network tools accept `[A-Za-z0-9][A-Za-z0-9_-]{0,127}` and nothing else.
+
+### Not yet
+
+- No tool requests a service share. The gateway has no endpoint for one, so
+  nothing here claims to file a request that a human will confirm.
+
 ## Unreleased — agent egress
 
 ### TL;DR
