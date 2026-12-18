@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased — HTTP auth, loopback, and network tools
+
+HTTP mode requires `MCP_AUTH_TOKEN` and binds `127.0.0.1` unless `MCP_HOST` is set. stdio is unchanged and needs no token. A connection that arrives over the tunnel is rejected. `list_networks` and `list_services` are read-only and need a gateway that has private networks enabled.
+
+Default stdio needs no new environment variable.
+
 ## Unreleased — agent egress
 
 ### TL;DR
