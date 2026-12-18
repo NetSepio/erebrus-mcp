@@ -123,42 +123,40 @@ test("list_networks returns only the scoped fields and drops secrets", async () 
   );
 });
 
-test("list_services uses the network DNS name and never returns 127.0.0.1", async () => {
+test("list_services reads the gateway's bare array and never returns 127.0.0.1", async () => {
   await withNetworkTools(
     (url) => {
-      assert.equal(url, `https://gateway.test/api/v2/orgs/${ORG}/networks/${NETWORK}`);
-      return jsonResponse({
-        id: NETWORK,
-        name: "Lab",
-        dns_label: "lab",
-        status: "active",
-        policy_version: 4,
-        node_peer_id: "peer-secret",
-        config: { psk: "preshared-secret" },
-        services: [
-          {
-            id: "svc-1",
-            name: "api",
-            dns_label: "api",
-            protocol: "tcp",
-            port: 8443,
-            visibility: "shared",
-            endpoint: "127.0.0.1:8443",
-            address: "127.0.0.1",
-            token: "service-token",
-            member_id: "member-1",
-          },
-          {
-            id: "svc-loop",
-            name: "127.0.0.1",
-            dns_label: "loop",
-            protocol: "tcp",
-            port: 9,
-            visibility: "granted",
-            endpoint: "127.0.0.1:9",
-          },
-        ],
-      });
+      assert.equal(url, `https://gateway.test/api/v2/orgs/${ORG}/networks/${NETWORK}/services`);
+      // The gateway's NetworkService rows, as a bare array.
+      return jsonResponse([
+        {
+          id: "svc-1",
+          network_id: NETWORK,
+          member_id: "member-1",
+          name: "api",
+          dns_label: "api",
+          dns_name: "api.lab.erebrus.internal",
+          protocol: "tcp",
+          port: 8443,
+          endpoint: "127.0.0.1:8443",
+          visibility: "shared",
+          token: "service-token",
+          config: { psk: "preshared-secret" },
+        },
+        {
+          id: "svc-loop",
+          network_id: NETWORK,
+          member_id: "member-2",
+          name: "127.0.0.1",
+          dns_label: "loop",
+          dns_name: "loop.lab.erebrus.internal",
+          protocol: "tcp",
+          port: 9,
+          endpoint: "127.0.0.1:9",
+          visibility: "granted",
+        },
+        { id: "skip-me" },
+      ]);
     },
     async (client, calls) => {
       const result = await client.callTool({
@@ -168,6 +166,7 @@ test("list_services uses the network DNS name and never returns 127.0.0.1", asyn
       assert.equal(result.isError, false);
       assert.equal(calls.length, 1);
       assert.equal(calls[0]?.method, "GET");
+      assert.equal(calls[0]?.body, undefined);
       const payload = toolJson(result) as { services: Record<string, unknown>[] };
       assert.deepEqual(payload, {
         org_id: ORG,
@@ -175,39 +174,83 @@ test("list_services uses the network DNS name and never returns 127.0.0.1", asyn
         services: [
           {
             id: "svc-1",
+            member_id: "member-1",
             name: "api",
             dns_label: "api",
+            dns_name: "api.lab.erebrus.internal",
             protocol: "tcp",
             port: 8443,
             visibility: "shared",
-            dns_name: "api.lab.erebrus.internal",
           },
         ],
       });
       const text = JSON.stringify(payload);
       assert.equal(text.includes("127.0.0.1"), false);
+      assert.equal(text.includes("endpoint"), false);
       assert.equal(text.includes("service-token"), false);
       assert.equal(text.includes("preshared-secret"), false);
-      assert.equal(text.includes("peer-secret"), false);
-      assert.equal(text.includes("member-1"), false);
     },
   );
 });
 
-test("list_services reads services nested under the network object", async () => {
+test("list_services passes the gateway's DNS name through and does not rebuild one", async () => {
+  await withNetworkTools(
+    () =>
+      jsonResponse([
+        {
+          id: "svc-2",
+          network_id: NETWORK,
+          member_id: "member-1",
+          name: "ssh",
+          dns_label: "laptop",
+          dns_name: "laptop.from-gateway.erebrus.internal",
+          protocol: "tcp",
+          port: 22,
+          endpoint: "127.0.0.1:22",
+          visibility: "granted",
+        },
+        {
+          id: "svc-3",
+          network_id: NETWORK,
+          member_id: "member-1",
+          name: "web",
+          dns_label: "web",
+          protocol: "tcp",
+          port: 443,
+          endpoint: "127.0.0.1:443",
+          visibility: "granted",
+        },
+      ]),
+    async (client) => {
+      const result = await client.callTool({
+        name: "list_services",
+        arguments: { network_id: NETWORK },
+      });
+      const payload = toolJson(result) as { services: { id: string; dns_name?: string }[] };
+      assert.equal(payload.services.length, 2);
+      assert.equal(payload.services[0]?.dns_name, "laptop.from-gateway.erebrus.internal");
+      // No name from the gateway means no name here, not a guessed one.
+      assert.equal("dns_name" in (payload.services[1] ?? {}), false);
+      assert.equal(JSON.stringify(payload).includes("127.0.0.1"), false);
+    },
+  );
+});
+
+test("list_services does not read a services key off a network object", async () => {
   await withNetworkTools(
     () =>
       jsonResponse({
-        network: { id: NETWORK, dns_label: "lab", name: "Lab" },
+        id: NETWORK,
+        dns_label: "lab",
         services: [
           {
-            id: "svc-2",
-            name: "ssh",
-            dns_label: "laptop",
+            id: "svc-1",
+            name: "api",
+            dns_label: "api",
+            dns_name: "api.lab.erebrus.internal",
             protocol: "tcp",
-            port: 22,
-            visibility: "granted",
-            endpoint: "127.0.0.1:22",
+            port: 8443,
+            visibility: "shared",
           },
         ],
       }),
@@ -216,79 +259,107 @@ test("list_services reads services nested under the network object", async () =>
         name: "list_services",
         arguments: { network_id: NETWORK },
       });
-      const payload = toolJson(result) as { services: { dns_name: string }[] };
-      assert.equal(payload.services[0]?.dns_name, "laptop.lab.erebrus.internal");
-      assert.equal(JSON.stringify(payload).includes("127.0.0.1"), false);
+      assert.equal(result.isError, false);
+      assert.deepEqual(toolJson(result), { org_id: ORG, network_id: NETWORK, services: [] });
     },
   );
 });
 
-test("request_service_share confirms and does not call the gateway", async () => {
+test("a 404 says private networks are not enabled on this gateway", async () => {
+  await withNetworkTools(
+    () => jsonResponse({ error: "not found" }, 404),
+    async (client, calls) => {
+      const networks = await client.callTool({ name: "list_networks", arguments: {} });
+      assert.equal(networks.isError, true);
+      assert.match(toolText(networks), /private networks are not enabled on this gateway/i);
+
+      const services = await client.callTool({
+        name: "list_services",
+        arguments: { network_id: NETWORK },
+      });
+      assert.equal(services.isError, true);
+      assert.match(toolText(services), /private networks are not enabled on this gateway/i);
+      assert.equal(calls.length, 2);
+    },
+  );
+});
+
+test("other gateway errors are reported as they are", async () => {
+  await withNetworkTools(
+    () => jsonResponse({ error: "not a member of this org" }, 403),
+    async (client) => {
+      for (const call of [
+        { name: "list_networks", arguments: {} },
+        { name: "list_services", arguments: { network_id: NETWORK } },
+      ]) {
+        const result = await client.callTool(call);
+        assert.equal(result.isError, true);
+        const payload = toolJson(result) as { error: string; detail: { status: number } };
+        assert.equal(payload.error, "not a member of this org");
+        assert.equal(payload.detail.status, 403);
+        assert.equal(/not enabled/i.test(toolText(result)), false);
+      }
+    },
+  );
+});
+
+test("ids that would change the URL path are refused before any request", async () => {
+  await withNetworkTools(
+    () => {
+      throw new Error("gateway must not be called");
+    },
+    async (client, calls) => {
+      for (const bad of ["..", ".", "a/b", "", "%2e%2e", "a b", "-leading", "a".repeat(129)]) {
+        const byOrg = await client.callTool({ name: "list_networks", arguments: { org_id: bad } });
+        assert.equal(byOrg.isError, true, `list_networks org_id ${JSON.stringify(bad)}`);
+        assert.match(toolText(byOrg), /org_id/);
+
+        const servicesByOrg = await client.callTool({
+          name: "list_services",
+          arguments: { org_id: bad, network_id: NETWORK },
+        });
+        assert.equal(servicesByOrg.isError, true, `list_services org_id ${JSON.stringify(bad)}`);
+        assert.match(toolText(servicesByOrg), /org_id/);
+
+        const byNetwork = await client.callTool({
+          name: "list_services",
+          arguments: { network_id: bad },
+        });
+        assert.equal(byNetwork.isError, true, `list_services network_id ${JSON.stringify(bad)}`);
+        assert.match(toolText(byNetwork), /network_id/);
+      }
+      assert.equal(calls.length, 0);
+    },
+  );
+});
+
+test("a UUID and a plain slug pass the id check", async () => {
+  const org = "00000000-0000-4000-8000-000000000001";
+  const network = "7f3c2a10-9b1d-4c5e-8f60-0123456789ab";
+  await withNetworkTools(
+    () => jsonResponse([]),
+    async (client, calls) => {
+      const result = await client.callTool({
+        name: "list_services",
+        arguments: { org_id: org, network_id: network },
+      });
+      assert.equal(result.isError, false);
+      assert.equal(calls[0]?.url, `https://gateway.test/api/v2/orgs/${org}/networks/${network}/services`);
+      const slug = await client.callTool({ name: "list_networks", arguments: { org_id: "org_1-a" } });
+      assert.equal(slug.isError, false);
+      assert.equal(calls[1]?.url, "https://gateway.test/api/v2/orgs/org_1-a/networks");
+    },
+  );
+});
+
+test("request_service_share is not registered", async () => {
   await withNetworkTools(
     () => {
       throw new Error("gateway must not be called");
     },
     async (client, calls) => {
       const listed = await client.listTools();
-      const tool = listed.tools.find((entry) => entry.name === "request_service_share");
-      assert.ok(tool);
-      assert.equal(tool.inputSchema.properties && "role" in tool.inputSchema.properties, false);
-      assert.equal(tool.inputSchema.additionalProperties, false);
-
-      const result = await client.callTool({
-        name: "request_service_share",
-        arguments: {
-          network_id: NETWORK,
-          service_id: "svc-1",
-          protocol: "tcp",
-          port: 8443,
-        },
-      });
-      assert.equal(result.isError, false);
-      assert.equal(calls.length, 0);
-      assert.deepEqual(toolJson(result), {
-        status: "confirmation_required",
-        network_id: NETWORK,
-        service_id: "svc-1",
-        protocol: "tcp",
-        port: 8443,
-      });
-    },
-  );
-});
-
-test("request_service_share rejects a role and a wildcard port", async () => {
-  await withNetworkTools(
-    () => {
-      throw new Error("gateway must not be called");
-    },
-    async (client, calls) => {
-      const roleResult = await client.callTool({
-        name: "request_service_share",
-        arguments: {
-          network_id: NETWORK,
-          service_id: "svc-1",
-          protocol: "tcp",
-          port: 443,
-          role: "owner",
-        },
-      });
-      assert.equal(roleResult.isError, true);
-      assert.match(toolText(roleResult), /unrecognized key: "role"/i);
-
-      for (const port of [0, "*", "1-80", "any"]) {
-        const rejected = await client.callTool({
-          name: "request_service_share",
-          arguments: {
-            network_id: NETWORK,
-            service_id: "svc-1",
-            protocol: "tcp",
-            port,
-          },
-        });
-        assert.equal(rejected.isError, true);
-        assert.match(toolText(rejected), /port/i);
-      }
+      assert.deepEqual(listed.tools.map((entry) => entry.name).sort(), ["list_networks", "list_services"]);
       assert.equal(calls.length, 0);
     },
   );

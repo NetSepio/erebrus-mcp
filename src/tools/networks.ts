@@ -1,27 +1,38 @@
+import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
+import { GatewayError } from "../client/gateway.js";
 import { mapError } from "../util/errors.js";
-import { toolResult } from "../util/result.js";
+import { toolError, toolResult } from "../util/result.js";
 import type { ToolContext } from "./context.js";
 
 /**
- * One concrete destination port. Not *, 0, a range, or a list.
- * The tool does not take a role.
+ * Org and network ids go into a URL path. encodeURIComponent leaves "." and
+ * ".." alone, the path allowlist reads the raw string, and `new URL` resolves
+ * dot segments afterwards, so ".." would leave the intended route. UUIDs pass.
  */
-const sharePort = z
-  .number()
-  .int()
-  .min(1)
-  .max(65535)
-  .describe("One port from 1 to 65535. Not a wildcard, range, or 0.");
+const PATH_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 
-const shareInput = z
-  .strictObject({
-    network_id: z.string().min(1),
-    service_id: z.string().min(1),
-    protocol: z.enum(["tcp", "udp"]),
-    port: sharePort,
-  })
-  .describe("Share one service on one port. No role, no wildcard port.");
+function pathId(field: "org_id" | "network_id", value: string): string {
+  if (!PATH_ID.test(value)) {
+    throw new GatewayError(
+      `${field} is not a valid id: use letters, digits, "_" or "-", starting with a letter or digit, at most 128 characters`,
+      400,
+      null,
+    );
+  }
+  return value;
+}
+
+/**
+ * The gateway answers 404 {"error":"not found"} on every network route when
+ * private networks are switched off or not deployed. Other errors pass through.
+ */
+function mapNetworkError(e: unknown, notEnabled: string): CallToolResult {
+  if (e instanceof GatewayError && e.status === 404) {
+    return toolError(notEnabled, { status: e.status, body: e.body });
+  }
+  return mapError(e);
+}
 
 export function registerNetworkTools(ctx: ToolContext): void {
   const { server, client } = ctx;
@@ -32,7 +43,8 @@ export function registerNetworkTools(ctx: ToolContext): void {
       title: "List private networks",
       description:
         "List networks in the caller's org (GET /api/v2/orgs/{orgId}/networks). " +
-        "Returns id, name, dns_label, status, and policy_version only.",
+        "Returns id, name, dns_label, status, and policy_version only. " +
+        "Needs a gateway with private networks enabled.",
       inputSchema: {
         org_id: z.string().optional().describe("Org id; defaults to EREBRUS_DEFAULT_ORG_ID"),
       },
@@ -40,7 +52,7 @@ export function registerNetworkTools(ctx: ToolContext): void {
     },
     async ({ org_id }) => {
       try {
-        const id = client.resolveOrgId(org_id);
+        const id = pathId("org_id", client.resolveOrgId(org_id));
         const raw = await client.request<unknown>({
           path: `/api/v2/orgs/${encodeURIComponent(id)}/networks`,
           method: "GET",
@@ -48,7 +60,7 @@ export function registerNetworkTools(ctx: ToolContext): void {
         });
         return toolResult({ org_id: id, networks: projectNetworks(raw) });
       } catch (e) {
-        return mapError(e);
+        return mapNetworkError(e, "Private networks are not enabled on this gateway.");
       }
     },
   );
@@ -58,10 +70,11 @@ export function registerNetworkTools(ctx: ToolContext): void {
     {
       title: "List network services",
       description:
-        "List services on one network (GET /api/v2/orgs/{orgId}/networks/{networkId}). " +
-        "Returns id, name, dns_label, protocol, port, and visibility. " +
-        "The DNS name is {dns_label}.{network dns_label}.erebrus.internal. " +
-        "Loopback is never returned as a remote address.",
+        "List services on one network (GET /api/v2/orgs/{orgId}/networks/{networkId}/services). " +
+        "Returns id, member_id (the member that hosts the service), name, dns_label, " +
+        "dns_name as the gateway gives it, protocol, port, and visibility. " +
+        "Loopback is never returned as a remote address. " +
+        "Needs a gateway with private networks enabled.",
       inputSchema: {
         org_id: z.string().optional().describe("Org id; defaults to EREBRUS_DEFAULT_ORG_ID"),
         network_id: z.string().min(1),
@@ -70,44 +83,26 @@ export function registerNetworkTools(ctx: ToolContext): void {
     },
     async ({ org_id, network_id }) => {
       try {
-        const id = client.resolveOrgId(org_id);
+        const id = pathId("org_id", client.resolveOrgId(org_id));
+        const networkId = pathId("network_id", network_id);
         const raw = await client.request<unknown>({
-          path: `/api/v2/orgs/${encodeURIComponent(id)}/networks/${encodeURIComponent(network_id)}`,
+          path: `/api/v2/orgs/${encodeURIComponent(id)}/networks/${encodeURIComponent(networkId)}/services`,
           method: "GET",
           auth: "bearer",
         });
         return toolResult({
           org_id: id,
-          network_id,
+          network_id: networkId,
           services: projectServices(raw),
         });
       } catch (e) {
-        return mapError(e);
+        // The same 404 also covers a network that does not exist or that the
+        // caller cannot see; the gateway does not tell the three apart.
+        return mapNetworkError(
+          e,
+          "Private networks are not enabled on this gateway, or this network does not exist or is not visible to this account.",
+        );
       }
-    },
-  );
-
-  server.registerTool(
-    "request_service_share",
-    {
-      title: "Request a service share",
-      description:
-        "Return a confirmation for one service, one protocol, and one port. " +
-        "Does not create or change a grant, and does not take a role or a wildcard port. " +
-        "A human confirms the grant on the server.",
-      inputSchema: shareInput,
-      annotations: { readOnlyHint: true, openWorldHint: false },
-    },
-    async ({ network_id, service_id, protocol, port }) => {
-      // A human confirms the grant on the server. This does not change grants
-      // and does not call a mutating gateway route.
-      return toolResult({
-        status: "confirmation_required",
-        network_id,
-        service_id,
-        protocol,
-        port,
-      });
     },
   );
 }
@@ -122,12 +117,13 @@ interface ListedNetwork {
 
 interface ListedService {
   id: string;
+  member_id?: string;
   name: string;
   dns_label: string;
+  dns_name?: string;
   protocol: string;
   port: number;
   visibility: string;
-  dns_name: string;
 }
 
 function projectNetworks(raw: unknown): ListedNetwork[] {
@@ -153,9 +149,9 @@ function projectNetworks(raw: unknown): ListedNetwork[] {
 }
 
 function projectServices(raw: unknown): ListedService[] {
-  const networkLabel = networkDnsLabel(raw);
   const out: ListedService[] = [];
-  for (const row of serviceRows(raw)) {
+  // GET .../services answers with a bare array of services.
+  for (const row of Array.isArray(raw) ? raw : []) {
     const rec = asRecord(row);
     if (!rec) continue;
     const id = text(rec.id);
@@ -164,18 +160,19 @@ function projectServices(raw: unknown): ListedService[] {
     const protocol = text(rec.protocol);
     const port = integer(rec.port);
     const visibility = text(rec.visibility);
-    if (!id || !name || !dnsLabel || !protocol || port === undefined || !visibility || !networkLabel) {
-      continue;
-    }
-    const dnsName = `${dnsLabel}.${networkLabel}.erebrus.internal`;
+    if (!id || !name || !dnsLabel || !protocol || port === undefined || !visibility) continue;
+    const memberId = text(rec.member_id);
+    // The gateway builds the DNS name; it is passed through, not rebuilt here.
+    const dnsName = text(rec.dns_name);
     const service: ListedService = {
       id,
+      ...(memberId ? { member_id: memberId } : {}),
       name,
       dns_label: dnsLabel,
+      ...(dnsName ? { dns_name: dnsName } : {}),
       protocol,
       port,
       visibility,
-      dns_name: dnsName,
     };
     // Endpoint, config, and key fields are not copied. 127.0.0.1 is not a remote address.
     if (JSON.stringify(service).includes("127.0.0.1")) continue;
@@ -191,28 +188,6 @@ function networkRows(raw: unknown): unknown[] {
   if (Array.isArray(rec.networks)) return rec.networks;
   if (Array.isArray(rec.items)) return rec.items;
   return [];
-}
-
-function serviceRows(raw: unknown): unknown[] {
-  const rec = asRecord(raw);
-  if (!rec) return [];
-  if (Array.isArray(rec.services)) return rec.services;
-  const network = asRecord(rec.network);
-  if (network && Array.isArray(network.services)) return network.services;
-  const item = asRecord(rec.item);
-  if (item && Array.isArray(item.services)) return item.services;
-  return [];
-}
-
-function networkDnsLabel(raw: unknown): string {
-  const rec = asRecord(raw);
-  if (!rec) return "";
-  return (
-    text(rec.dns_label) ??
-    text(asRecord(rec.network)?.dns_label) ??
-    text(asRecord(rec.item)?.dns_label) ??
-    ""
-  );
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
