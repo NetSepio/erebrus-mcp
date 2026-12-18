@@ -32,6 +32,11 @@ export interface EgressConfigOptions {
    * works too and gets a bootstrap DNS rule.
    */
   peerAddress?: string;
+  /**
+   * One explicit inbound share. Unset means none: tunnel ingress is rejected.
+   * `peerCidr` is that peer's identity, not a destination, and not a wildcard.
+   */
+  share?: { peerCidr: string; port: number };
 }
 
 /** Tags, shared with the Dart builder. */
@@ -51,6 +56,7 @@ export function buildEgressConfig(opts: EgressConfigOptions): Record<string, unk
   if (!Number.isInteger(opts.proxyPort) || opts.proxyPort < 1 || opts.proxyPort > 65535) {
     throw new Error(`proxy port ${opts.proxyPort} is not a usable port`);
   }
+  const share = shareRule(opts.share);
 
   const [host, port] = splitHostPort(endpoint);
   const peer = (opts.peerAddress ?? host).trim() || host;
@@ -75,8 +81,7 @@ export function buildEgressConfig(opts: EgressConfigOptions): Record<string, unk
     },
     // Loopback only, and no TUN: this process has no business holding a
     // system-wide tunnel, and a proxy on 0.0.0.0 is an open relay for the
-    // agent host's whole LAN. `config.ts` in this repo defaults the MCP HTTP
-    // transport to 0.0.0.0; this must not copy that.
+    // agent host's whole LAN.
     inbounds: [
       {
         type: "mixed",
@@ -108,9 +113,14 @@ export function buildEgressConfig(opts: EgressConfigOptions): Record<string, unk
     route: {
       // Order matters. The peer bypass has to come before everything, or the
       // tunnel's own handshake is routed into the tunnel. Exactly one bypass:
-      // a second one is how traffic escapes.
+      // a second one is how traffic escapes. One optional share may then
+      // accept a single port from a single peer. Every other connection that
+      // arrives on the WireGuard endpoint is rejected before the loopback
+      // direct rule, so that rule cannot accept tunnel ingress.
       rules: [
         ...(peer && peer !== PROXY_HOST ? [directBypassRule(peer)] : []),
+        ...(share ? [share] : []),
+        { inbound: [WG_TAG], action: "reject" },
         { protocol: "dns", action: "hijack-dns" },
         { ip_cidr: ["127.0.0.0/8"], outbound: "direct" },
       ],
@@ -150,6 +160,33 @@ export function isIpLiteral(host: string): boolean {
     const n = Number(p);
     return /^\d+$/.test(p) && n >= 0 && n <= 255;
   });
+}
+
+const WILDCARD_SHARE_CIDRS = new Set(["0.0.0.0/0", "::/0"]);
+
+/**
+ * One accept for traffic that arrives on the WireGuard endpoint.
+ * `source_ip_cidr` is the sing-box 1.11 peer-identity match; `ip_cidr` is
+ * the destination and would not name the peer. `port` is that one service.
+ */
+function shareRule(
+  share: EgressConfigOptions["share"],
+): Record<string, unknown> | undefined {
+  if (!share) return undefined;
+  const cidr = typeof share.peerCidr === "string" ? share.peerCidr.trim() : "";
+  if (!cidr) throw new Error("share is missing a peer cidr");
+  if (WILDCARD_SHARE_CIDRS.has(cidr.toLowerCase())) {
+    throw new Error("share peer cidr must not be a wildcard");
+  }
+  if (!Number.isInteger(share.port) || share.port < 1 || share.port > 65535) {
+    throw new Error(`share port ${share.port} is not a usable port`);
+  }
+  return {
+    inbound: [WG_TAG],
+    source_ip_cidr: [cidr],
+    port: [share.port],
+    outbound: "direct",
+  };
 }
 
 function directBypassRule(host: string): Record<string, unknown> {

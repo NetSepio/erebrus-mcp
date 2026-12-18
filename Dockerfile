@@ -1,6 +1,6 @@
 # erebrus-mcp image
-#   stdio (default):  docker run --rm -i ghcr.io/netsepio/erebrus-mcp
-#   local HTTP:       docker run --rm -p 3100:3100 ghcr.io/netsepio/erebrus-mcp --http
+#   stdio (default, no token): docker run --rm -i ghcr.io/netsepio/erebrus-mcp
+#   HTTP requires MCP_AUTH_TOKEN. Default bind is 127.0.0.1. Do not publish the host port on 0.0.0.0.
 FROM node:22-alpine AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
@@ -13,7 +13,6 @@ FROM node:22-alpine
 WORKDIR /app
 ENV NODE_ENV=production
 ENV MCP_TRANSPORT=stdio
-ENV MCP_HOST=0.0.0.0
 ENV MCP_PORT=3100
 COPY --from=build /app/package.json /app/package-lock.json ./
 COPY --from=build /app/node_modules ./node_modules

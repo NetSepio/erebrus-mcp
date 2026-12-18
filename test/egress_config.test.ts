@@ -60,13 +60,49 @@ test("routes everything into the WireGuard endpoint", () => {
 
 test("exactly one direct bypass, for the peer the tunnel dials", () => {
   const c = config();
-  const bypasses = c.route.rules.filter((r: any) => r.outbound === "direct" && !r.ip_cidr?.includes("127.0.0.0/8"));
+  const bypasses = c.route.rules.filter(
+    (r: any) => r.outbound === "direct" && !r.inbound && !r.ip_cidr?.includes("127.0.0.0/8"),
+  );
   assert.equal(bypasses.length, 1, "a second bypass is how traffic escapes the tunnel");
   assert.deepEqual(bypasses[0].domain, ["node.example.com"]);
   // The bypass has to come before the catch-all, or the handshake is routed
   // into the tunnel it is trying to build.
   assert.equal(c.route.rules[0], bypasses[0]);
-  assert.equal(c.route.rules[1].action, "hijack-dns");
+  const rejectAt = c.route.rules.findIndex((r: any) => r.action === "reject" && r.inbound?.includes(WG_TAG));
+  const hijackAt = c.route.rules.findIndex((r: any) => r.action === "hijack-dns");
+  const loopbackAt = c.route.rules.findIndex((r: any) => r.ip_cidr?.includes("127.0.0.0/8"));
+  // Tunnel ingress is rejected before the loopback direct rule can accept it.
+  assert.ok(rejectAt > 0 && rejectAt < hijackAt && hijackAt < loopbackAt);
+  assert.equal(c.route.rules.filter((r: any) => r.source_ip_cidr).length, 0);
+});
+
+test("one share is inserted before the tunnel ingress reject", () => {
+  const c = config({ share: { peerCidr: " 100.64.0.2/32 ", port: 8080 } });
+  const rules = c.route.rules;
+  assert.deepEqual(rules[1], {
+    inbound: [WG_TAG],
+    source_ip_cidr: ["100.64.0.2/32"],
+    port: [8080],
+    outbound: "direct",
+  });
+  assert.deepEqual(rules[2], { inbound: [WG_TAG], action: "reject" });
+  const rejectAt = rules.findIndex((r: any) => r.action === "reject");
+  const loopbackAt = rules.findIndex((r: any) => r.ip_cidr?.includes("127.0.0.0/8"));
+  assert.ok(rejectAt < loopbackAt);
+  assert.equal(rules.filter((r: any) => r.source_ip_cidr).length, 1);
+  assert.equal(
+    rules.filter((r: any) => r.outbound === "direct" && !r.inbound && !r.ip_cidr?.includes("127.0.0.0/8")).length,
+    1,
+  );
+});
+
+test("a wildcard or incomplete share is rejected", () => {
+  assert.throws(() => config({ share: { peerCidr: "0.0.0.0/0", port: 80 } }), /wildcard/);
+  assert.throws(() => config({ share: { peerCidr: "::/0", port: 80 } }), /wildcard/);
+  assert.throws(() => config({ share: { peerCidr: "  ", port: 80 } }), /cidr/);
+  assert.throws(() => config({ share: { peerCidr: "", port: 443 } }), /cidr/);
+  assert.throws(() => config({ share: { peerCidr: "100.64.0.2/32", port: 0 } }), /port/);
+  assert.throws(() => config({ share: { peerCidr: "100.64.0.2/32", port: 65536 } }), /port/);
 });
 
 test("a pre-resolved peer is dialled as a literal and needs no DNS rule", () => {

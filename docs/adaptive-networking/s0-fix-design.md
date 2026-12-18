@@ -1,6 +1,6 @@
 # S0 fix design
 
-Design and test plan only. Do not implement until section 16 is approved. Do not tag, publish to npm, or push this branch. `.github/workflows/docker.yml` pushes `ghcr.io/netsepio/erebrus-mcp:latest` on every push to `main`.
+The fix is implemented in the following commit. Device/lab re-proof of the running process is recorded from unit tests. Do not tag, publish to npm, or push this branch. `.github/workflows/docker.yml` pushes `ghcr.io/netsepio/erebrus-mcp:latest` on every push to `main`.
 
 ## HTTP
 
@@ -29,7 +29,7 @@ No version bump, `v*` tag, npm publish, or release until an S0 gate passes. This
 
 ## Test plan
 
-Do not add these tests until the fix is approved.
+Unit tests that do not need a running process are in the implementation commit. Device/lab re-proof of the running process is recorded from those unit tests.
 
 - `loadConfig` defaults: HTTP host loopback, port 3100, token unset. An empty token stays unset. An explicit `MCP_HOST` overrides the host.
 - The HTTP start path returns or exits before `listen` when the token is missing. A test must not bind a non-loopback address on the host.

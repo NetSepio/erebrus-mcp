@@ -9,7 +9,7 @@ MCP server so **agents** can onboard onto [Erebrus](https://erebrus.io): authent
 | **stdio** (default) | Most agents/IDEs — Grok, Cursor, Claude Code spawn the process |
 | **HTTP** (local) | Allowed — agent or tooling connects to a local MCP URL (`/mcp`) |
 
-Both share the same tools and session auth (wallet/email). You do **not** need a remote hosted MCP for agents; local stdio or local HTTP is enough. Dockerfile/compose ship the binary for packaging (`stdio` by default; pass `--http` if you want a local HTTP listener).
+Both share the same tools and session auth (wallet/email). You do **not** need a remote hosted MCP for agents; local stdio or local HTTP is enough. Dockerfile/compose ship the binary for packaging (`stdio` by default; pass `--http` for a local HTTP listener). stdio does not use `MCP_AUTH_TOKEN`. HTTP refuses to start without it and binds `127.0.0.1` unless `MCP_HOST` is set.
 
 **Not exposed:** admin, leaderboard/rank/perks/social, deep firewall rule editing, billing webhooks.
 
@@ -62,34 +62,39 @@ Agents authenticate with tools (wallet or email). No env token required for inte
 
 ## Local HTTP (optional)
 
-Agents may run the MCP as a **local HTTP** server and connect with a URL transport:
+Agents may run the MCP as a **local HTTP** server and connect with a URL transport. HTTP **requires** `MCP_AUTH_TOKEN` and refuses to listen without it. The default bind is loopback (`127.0.0.1`). stdio does not require the token.
 
 ```bash
 # from clone
 npm run build
-node dist/index.js --http
-# or: MCP_TRANSPORT=http MCP_PORT=3100 node dist/index.js
+MCP_AUTH_TOKEN=replace-me node dist/index.js --http
+# or: MCP_TRANSPORT=http MCP_AUTH_TOKEN=replace-me MCP_PORT=3100 node dist/index.js
 
-# Docker image, HTTP mode
-docker run --rm -p 3100:3100 \
+# Docker image, HTTP mode. The host port is loopback, not 0.0.0.0.
+# MCP_HOST=0.0.0.0 is the container network namespace only, so the published
+# port can reach the process. It is not the default, and /healthz then
+# requires the same Bearer token because that bind is not loopback.
+docker run --rm -p 127.0.0.1:3100:3100 \
   -e EREBRUS_GATEWAY_URL=https://gateway.erebrus.io \
+  -e MCP_AUTH_TOKEN=replace-me \
+  -e MCP_HOST=0.0.0.0 \
   ghcr.io/netsepio/erebrus-mcp:latest \
   --http
 ```
 
 - Endpoint: `http://127.0.0.1:3100/mcp`  
-- Health: `http://127.0.0.1:3100/healthz`  
-- Optional gate: `MCP_AUTH_TOKEN` → clients send `Authorization: Bearer <token>`  
+- Health: `http://127.0.0.1:3100/healthz` (open on a loopback bind; the same Bearer token is required when `MCP_HOST` is not `127.0.0.1`, `::1`, or `localhost`)  
+- Required for HTTP: `MCP_AUTH_TOKEN` → clients send `Authorization: Bearer <token>`  
 
 Example Grok remote-style config against **localhost**:
 
 ```toml
 [mcp_servers.erebrus_http]
 url = "http://127.0.0.1:3100/mcp"
-# headers = { Authorization = "Bearer <MCP_AUTH_TOKEN>" }  # if set
+headers = { Authorization = "Bearer <MCP_AUTH_TOKEN>" }
 ```
 
-Session auth to the **Erebrus gateway** is still via wallet/email tools (or optional `EREBRUS_BEARER_TOKEN`). `MCP_AUTH_TOKEN` only locks the local MCP HTTP door if you set it.
+Session auth to the **Erebrus gateway** is still via wallet/email tools (or optional `EREBRUS_BEARER_TOKEN`). `MCP_AUTH_TOKEN` locks the HTTP listener. It is not used for stdio.
 
 Optional env (see [`.env.example`](./.env.example)):
 
@@ -190,14 +195,14 @@ npm install
 npm run typecheck
 npm run build
 npm run dev              # stdio
-node dist/index.js --http  # local HTTP on :3100
+MCP_AUTH_TOKEN=replace-me node dist/index.js --http  # local HTTP on 127.0.0.1:3100
 ```
 
 Requirements: Node.js ≥ 20.
 
 ## Docker image
 
-CI publishes `ghcr.io/netsepio/erebrus-mcp` (GHCR). Default entrypoint is **stdio**; pass `--http` for a local HTTP listener.
+CI publishes `ghcr.io/netsepio/erebrus-mcp` (GHCR). Default entrypoint is **stdio** and does not require `MCP_AUTH_TOKEN`. Pass `--http` for an HTTP listener; that mode requires the token and binds loopback unless `MCP_HOST` is set.
 
 ```bash
 docker pull ghcr.io/netsepio/erebrus-mcp:latest
@@ -207,15 +212,19 @@ docker run --rm -i \
   -e EREBRUS_GATEWAY_URL=https://gateway.erebrus.io \
   ghcr.io/netsepio/erebrus-mcp:latest
 
-# local HTTP
-docker run --rm -p 3100:3100 \
+# local HTTP (token required; host port on loopback)
+# MCP_HOST=0.0.0.0 is inside the container only, so Docker can forward to it.
+docker run --rm -p 127.0.0.1:3100:3100 \
   -e EREBRUS_GATEWAY_URL=https://gateway.erebrus.io \
+  -e MCP_AUTH_TOKEN=replace-me \
+  -e MCP_HOST=0.0.0.0 \
   ghcr.io/netsepio/erebrus-mcp:latest \
   --http
 ```
 
 ## Security
 
+- HTTP requires `MCP_AUTH_TOKEN` and binds `127.0.0.1` unless `MCP_HOST` is set. Do not publish that port on `0.0.0.0`. `/healthz` requires the same token when the bind is not loopback.  
 - HTTP client path allowlist blocks admin/rank/social/firewall-rules/referrals.  
 - One-time secrets (`api_key`, `ere_reg_*`, PASETO) — store offline; avoid chat logs.  
 - Drop upload via MCP is capped at ~15MB base64 payload.  

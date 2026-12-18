@@ -12,9 +12,12 @@ export interface Config {
   defaultOrgId?: string;
   /** HTTP listen port when transport=http */
   httpPort: number;
-  /** Bind address for HTTP */
+  /** Bind address for HTTP. Loopback unless MCP_HOST is set. */
   httpHost: string;
-  /** Optional shared secret for hosted MCP (Authorization: Bearer <this>) */
+  /**
+   * Bearer token HTTP mode requires before it listens (Authorization: Bearer).
+   * An empty value stays unset. stdio does not read this.
+   */
   mcpAuthToken?: string;
   /**
    * How many egress tunnels may run at once. A cap so a confused agent cannot
@@ -31,7 +34,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     apiKey: emptyToUndef(env.EREBRUS_API_KEY),
     defaultOrgId: emptyToUndef(env.EREBRUS_DEFAULT_ORG_ID),
     httpPort: Number(env.MCP_PORT ?? env.PORT ?? 3100) || 3100,
-    httpHost: env.MCP_HOST ?? "0.0.0.0",
+    httpHost: emptyToUndef(env.MCP_HOST) ?? "127.0.0.1",
     mcpAuthToken: emptyToUndef(env.MCP_AUTH_TOKEN),
     egressMaxSessions: Math.max(1, Number(env.EREBRUS_EGRESS_MAX_SESSIONS ?? 2) || 2),
   };
